@@ -153,10 +153,10 @@ export function Hud({
             </div>
           </div>
           <p className="mt-1 hidden text-sm text-muted md:block">
-            The gold ring is hollow and pinned. A hit spins it freely, then it eases back. Push the wall spring.
+            A thread, a segmented rope, and a heavy chain hang ahead. The cloth sheet takes a shove.
           </p>
           <p className="mt-1 font-mono text-xs text-faint">
-            pill {width} × {height} m · hinge · mesh · cylinder · cone · sensor · ccd
+            pill {width} × {height} m · rope · chain · cloth · hinge
           </p>
           <p ref={statRef} className="mt-1 font-mono text-xs text-muted">
             settling…

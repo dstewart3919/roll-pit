@@ -15,6 +15,7 @@ import {
 } from "@react-three/rapier";
 import type { RapierRigidBody } from "@react-three/rapier";
 import { readout } from "./input";
+import { Hangers } from "./hangers";
 
 const BIG_R = 0.55 * 3;
 
@@ -322,35 +323,6 @@ function SpringPair() {
     </>
   );
 }
-function SpringOrb() {
-  const anchor = useRef<RapierRigidBody>(null);
-  const orb = useRef<RapierRigidBody>(null);
-  useSpringJoint(anchor as RefObject<RapierRigidBody>, orb as RefObject<RapierRigidBody>, [
-    [0, 0, 0],
-    [0, 0, 0],
-    1.45,
-    90,
-    5,
-  ]);
-  return (
-    <>
-      <RigidBody ref={anchor} type="fixed" position={[4.5, 4.3, 11.2]} colliders={false}>
-        <mesh>
-          <boxGeometry args={[0.28, 0.28, 0.28]} />
-          <meshStandardMaterial color="#8e97a3" roughness={0.4} metalness={0.3} />
-        </mesh>
-      </RigidBody>
-      <RigidBody ref={orb} position={[4.5, 2.55, 11.2]} colliders={false} ccd linearDamping={0.15} angularDamping={0.2}>
-        <BallCollider args={[0.34]} mass={3.5} friction={0.55} restitution={0.12} />
-        <mesh castShadow>
-          <sphereGeometry args={[0.34, 18, 14]} />
-          <meshStandardMaterial color="#efe8da" roughness={0.32} metalness={0.22} />
-        </mesh>
-      </RigidBody>
-    </>
-  );
-}
-
 const BIGS: { position: [number, number, number]; tint: number; linvel: [number, number, number]; angvel: [number, number, number] }[] = [
   { position: [-6.6, BIG_R + 0.06, 14.8], tint: 0, linvel: [0.35, 0, -0.25], angvel: [0.35, 0.15, 0.5] },
   { position: [6.4, BIG_R + 0.06, 15.4], tint: 1, linvel: [-0.4, 0, -0.15], angvel: [-0.4, 0.2, 0.35] },
@@ -369,7 +341,7 @@ export function Gallery({ stripes }: { stripes: Texture[] }) {
       <Mound />
       <TripPad />
       <CcdLane />
-      <SpringOrb />
+      <Hangers />
       <SpringPair />
       <WallSpring />
     </>
