@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Plugin } from "vite";
 import { defineConfig } from "vite";
@@ -144,6 +144,21 @@ function authPopupPlugin(): Plugin {
 
 const pages = process.env.PAGES === "1";
 
+/** The compat build resolves `rapier_wasm3d_bg.wasm` next to the JS chunk. */
+function copyRapierWasm(): Plugin {
+  return {
+    name: "roll-pit:rapier-wasm",
+    apply: "build",
+    closeBundle() {
+      if (!pages) return;
+      const from = join("node_modules/@dimforge/rapier3d-compat/rapier_wasm3d_bg.wasm");
+      const toDir = join("dist/client/assets");
+      mkdirSync(toDir, { recursive: true });
+      copyFileSync(from, join(toDir, "rapier_wasm3d_bg.wasm"));
+    },
+  };
+}
+
 // `0.0.0.0:8080` is the live-preview contract — don't change host/port.
 // The dev server starts once `src/router.tsx` and `src/routes/` exist — see
 // AGENTS.md § "First scaffold".
@@ -193,5 +208,6 @@ export default defineConfig(({ command, isPreview }) => ({
           ]
       : []),
     viteReact(),
+    copyRapierWasm(),
   ],
 }));
