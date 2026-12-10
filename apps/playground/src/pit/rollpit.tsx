@@ -7,10 +7,12 @@ import { Hud } from "./hud";
 import { Arena, PitScene, SpinMeter, TINTS, disposeTex, stripeTexture } from "./world";
 import { PillPlayer } from "./player";
 import { ForcesScene } from "./stations/forces";
+import { toggleDrive } from "./stations/vehicle";
 import { MechanicsScene } from "./stations/mechanics";
 import { BASE_DT, GRAVITY_PRESETS, SOLVER_ITERATIONS } from "../lab/config";
 import { lab, setLab, useLab, type SceneId } from "../lab/store";
-import { BlastTool, GrabTool, GravityWaker, Spawner, TimeDriver, sendTool } from "../lab/tools";
+import { BlastTool, GrabTool, GravityWaker, Spawner, TimeDriver, clearToolCommands, sendTool } from "../lab/tools";
+import { CrashGuard, QualityGovernor, SceneBoundary, WorldGuard } from "../lab/guard";
 import { clearBodyCache } from "../lab/bodies";
 
 const SCENE_KEYS: Record<string, SceneId> = { Digit1: "pit", Digit2: "forces", Digit3: "mechanics" };
@@ -24,6 +26,7 @@ export function Rollpit({ onContact }: { onContact: () => void }) {
   const paused = useLab((s) => s.paused);
   const timeScale = useLab((s) => s.timeScale);
   const colliders = useLab((s) => s.colliders);
+  const quality = useLab((s) => s.quality);
   const stripes = useMemo(() => TINTS.map(stripeTexture), []);
 
   useEffect(() => () => disposeTex(stripes), [stripes]);
@@ -56,6 +59,7 @@ export function Rollpit({ onContact }: { onContact: () => void }) {
       else if (event.code === "Period") setLab({ paused: true, stepNonce: lab.stepNonce + 1 });
       else if (event.code === "KeyC") setLab({ colliders: !lab.colliders });
       else if (event.code === "KeyR") reset();
+      else if (event.code === "KeyV" && lab.scene === "mechanics") toggleDrive();
       else if (event.code === "KeyG") {
         const i = GRAVITY_PRESETS.findIndex((p) => p.g === lab.gravity);
         setLab({ gravity: GRAVITY_PRESETS[(i + 1) % GRAVITY_PRESETS.length]!.g });
@@ -75,6 +79,7 @@ export function Rollpit({ onContact }: { onContact: () => void }) {
 
   useEffect(() => {
     clearBodyCache();
+    clearToolCommands();
   }, [scene, epoch]);
 
   function onPointer(event: ReactPointerEvent<HTMLElement>) {
@@ -103,18 +108,24 @@ export function Rollpit({ onContact }: { onContact: () => void }) {
 
   return (
     <main className="pit" onPointerDown={onPointer} onContextMenu={(event) => event.preventDefault()}>
+      <SceneBoundary>
+        {(canvasKey) => (
       <Canvas
+        key={canvasKey}
         className="absolute inset-0"
         shadows
-        dpr={[1, 1.5]}
+        dpr={quality === "low" ? 1 : [1, 1.5]}
         camera={{ fov: 58, near: 0.08, far: 90, position: [0, 3.6, 17] }}
         gl={{ antialias: true, powerPreference: "high-performance" }}
         onCreated={({ gl }) => {
           gl.toneMapping = ACESFilmicToneMapping;
           gl.toneMappingExposure = 1.08;
+          // Renderer stats for diagnostics and the perf tests: draw calls, live geometries and textures.
+          (window as unknown as { __labDebug?: unknown }).__labDebug = { info: () => ({ ...gl.info.render, ...gl.info.memory, programs: gl.info.programs?.length ?? 0 }) };
         }}
       >
         <color attach="background" args={["#0c0e12"]} />
+        <QualityGovernor />
         <fog attach="fog" args={["#0c0e12", 22, 52]} />
         <Suspense fallback={null}>
           <Physics
@@ -126,6 +137,7 @@ export function Rollpit({ onContact }: { onContact: () => void }) {
             paused={!selfStepping}
             numSolverIterations={SOLVER_ITERATIONS}
           >
+            <WorldGuard />
             <TimeDriver />
             <GravityWaker g={gravity} />
             <Arena />
@@ -140,6 +152,9 @@ export function Rollpit({ onContact }: { onContact: () => void }) {
           </Physics>
         </Suspense>
       </Canvas>
+        )}
+      </SceneBoundary>
+      <CrashGuard />
       <Hud locked={locked} onDrop={() => setDropSignal((n) => n + 1)} onReset={reset} onContact={onContact} />
     </main>
   );

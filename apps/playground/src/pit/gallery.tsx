@@ -116,6 +116,7 @@ function wedgeData() {
 
 function MeshRamp() {
   const mesh = useMemo(wedgeData, []);
+  useEffect(() => () => mesh.geo.dispose(), [mesh]);
   return (
     <RigidBody type="fixed" position={[-13.2, 0, 1.4]} colliders={false} friction={0.95}>
       <TrimeshCollider args={[mesh.vertices, mesh.indices]} />
@@ -160,6 +161,7 @@ function moundData() {
 
 function Mound() {
   const data = useMemo(moundData, []);
+  useEffect(() => () => data.geo.dispose(), [data]);
   return (
     <RigidBody type="fixed" position={[12.4, 0, -5.5]} colliders={false} friction={0.95}>
       <TrimeshCollider args={[data.vertices, data.indices]} />

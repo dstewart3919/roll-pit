@@ -3,16 +3,30 @@ import { useFrame } from "@react-three/fiber";
 import { BallCollider, CuboidCollider, RigidBody, useBeforePhysicsStep, useRapier } from "@react-three/rapier";
 import { QueryFilterFlags, type Ray, type RigidBody as RapierBody } from "@dimforge/rapier3d-compat";
 import { BufferAttribute, BufferGeometry, Quaternion, Vector3, type Mesh } from "three";
-import { holdForce, radialImpulse, rollingAngularVelocity } from "@rollpit/physics-core";
+import { holdForceInto, radialImpulse, rollingAngularVelocity, type V3 } from "@rollpit/physics-core";
 import { lab, setLab, simDt } from "./store";
-import { applyForceForStep, applyImpulseTrue, bodyMass, forEachDynamic } from "./bodies";
+import { applyImpulseTrue, bodyMass, forEachDynamic } from "./bodies";
+import { isAlive } from "./safe";
 import { readout } from "../pit/input";
 
 // ───────────── Commands from the HUD ─────────────
 
 export type ToolCommand = "grab" | "drop" | "throw" | "blast" | "spawn" | "farther" | "nearer";
-const queue: ToolCommand[] = [];
-export const sendTool = (c: ToolCommand) => queue.push(c);
+
+/**
+ * Pending requests, one counter per command. Each tool takes its own counters every frame and
+ * clears them, whether or not the request could be served. A grab that misses or a throw with
+ * nothing held is dropped instead of firing seconds later.
+ */
+const pending: Record<ToolCommand, number> = { grab: 0, drop: 0, throw: 0, blast: 0, spawn: 0, farther: 0, nearer: 0 };
+export const sendTool = (c: ToolCommand) => {
+  pending[c] += 1;
+};
+function take(c: ToolCommand): number {
+  const n = pending[c];
+  pending[c] = 0;
+  return n;
+}
 
 // ───────────── Time ─────────────
 
@@ -60,13 +74,19 @@ function useCameraRay() {
   });
 }
 
+function aimRay(r: Ray) {
+  r.origin = { x: camPos.x, y: camPos.y, z: camPos.z };
+  r.dir = { x: camDir.x, y: camDir.y, z: camDir.z };
+  return r;
+}
+
 // ───────────── Grab ─────────────
 
 type Held = { body: RapierBody; local: Vector3; dist: number; damping: number };
 
 /**
  * Grab what is under the crosshair and carry it on a critically damped spring
- * (physics-core `holdForce`), applied at the grab point so the object hangs and swings naturally.
+ * (physics-core `holdForceInto`), applied at the grab point so the object hangs and swings naturally.
  */
 export function GrabTool() {
   const { world, rapier } = useRapier();
@@ -79,67 +99,71 @@ export function GrabTool() {
   }, []);
   const tip = useRef<Mesh>(null);
   const [showing, setShowing] = useState(false);
+  const force = useRef<V3>({ x: 0, y: 0, z: 0 });
   useCameraRay();
 
+  /** Let go. Damping is restored only if the body is still in this world. */
   const release = () => {
     const h = held.current;
-    if (h) h.body.setAngularDamping(h.damping);
     held.current = null;
-    setLab({ grabbing: false });
+    if (h && isAlive(world, h.body)) h.body.setAngularDamping(h.damping);
+    if (lab.grabbing) setLab({ grabbing: false });
     setShowing(false);
   };
 
-  useEffect(() => release, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(
+    () => () => {
+      // Unmount: the world may already be freed. Drop the reference without touching the body.
+      held.current = null;
+      line.dispose();
+      if (lab.grabbing) setLab({ grabbing: false });
+    },
+    [line],
+  );
 
   useFrame(() => {
-    for (let i = 0; i < queue.length; i += 1) {
-      const cmd = queue[i];
-      if (cmd === "grab") {
-        if (held.current) {
-          release();
-          continue;
-        }
-        if (!ray.current) ray.current = new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
-        const r = ray.current;
-        r.origin = { x: camPos.x, y: camPos.y, z: camPos.z };
-        r.dir = { x: camDir.x, y: camDir.y, z: camDir.z };
-        const flags = QueryFilterFlags.EXCLUDE_FIXED | QueryFilterFlags.EXCLUDE_KINEMATIC | QueryFilterFlags.EXCLUDE_SENSORS;
-        const hit = world.castRay(r, 30, true, flags);
-        const body = hit?.collider.parent();
-        if (!hit || !body || !body.isDynamic()) continue;
-        const point = new Vector3(camPos.x + camDir.x * hit.timeOfImpact, camPos.y + camDir.y * hit.timeOfImpact, camPos.z + camDir.z * hit.timeOfImpact);
-        const t = body.translation();
-        const q = body.rotation();
-        _q.set(q.x, q.y, q.z, q.w).invert();
-        const local = point.sub(new Vector3(t.x, t.y, t.z)).applyQuaternion(_q);
-        held.current = { body, local, dist: Math.min(9, Math.max(2.2, hit.timeOfImpact)), damping: body.angularDamping() };
-        body.setAngularDamping(Math.max(2, held.current.damping));
-        body.wakeUp();
-        setLab({ grabbing: true });
-        setShowing(true);
-      } else if (cmd === "drop") {
-        release();
-      } else if (cmd === "throw") {
-        const h = held.current;
-        if (!h) continue;
+    // A body can disappear while held (spawn cap, launcher refire, station reset).
+    if (held.current && !isAlive(world, held.current.body)) {
+      held.current = null;
+      setLab({ grabbing: false });
+      setShowing(false);
+    }
+
+    if (take("drop")) release();
+    if (take("throw")) {
+      const h = held.current;
+      if (h) {
         const m = bodyMass(h.body);
         applyImpulseTrue(h.body, { x: camDir.x * m * 16, y: camDir.y * m * 16 + m * 2, z: camDir.z * m * 16 });
         release();
-      } else if (cmd === "farther" || cmd === "nearer") {
-        if (held.current) held.current.dist = Math.min(12, Math.max(1.6, held.current.dist + (cmd === "farther" ? 0.6 : -0.6)));
-      } else {
-        continue;
       }
-      queue.splice(i, 1);
-      i -= 1;
+    }
+    const reach = take("farther") - take("nearer");
+    if (reach && held.current) held.current.dist = Math.min(12, Math.max(1.6, held.current.dist + reach * 0.6));
+    if (take("grab")) {
+      if (held.current) release();
+      else {
+        if (!ray.current) ray.current = new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+        const flags = QueryFilterFlags.EXCLUDE_FIXED | QueryFilterFlags.EXCLUDE_KINEMATIC | QueryFilterFlags.EXCLUDE_SENSORS;
+        const hit = world.castRay(aimRay(ray.current), 30, true, flags);
+        const body = hit?.collider.parent();
+        if (hit && body && body.isDynamic()) {
+          const t = body.translation();
+          const q = body.rotation();
+          _q.set(q.x, q.y, q.z, q.w).invert();
+          const toi = hit.timeOfImpact;
+          const local = new Vector3(camPos.x + camDir.x * toi - t.x, camPos.y + camDir.y * toi - t.y, camPos.z + camDir.z * toi - t.z).applyQuaternion(_q);
+          held.current = { body, local, dist: Math.min(9, Math.max(2.2, toi)), damping: body.angularDamping() };
+          body.setAngularDamping(Math.max(2, held.current.damping));
+          body.wakeUp();
+          setLab({ grabbing: true });
+          setShowing(true);
+        }
+      }
     }
 
     const h = held.current;
     if (!h) return;
-    if (!world.bodies.contains(h.body.handle)) {
-      release();
-      return;
-    }
     const arr = line.attributes.position!.array as Float32Array;
     const p = grabPoint(h);
     arr[0] = p.x;
@@ -154,14 +178,14 @@ export function GrabTool() {
 
   useBeforePhysicsStep((w) => {
     const h = held.current;
-    if (!h || !w.bodies.contains(h.body.handle)) return;
+    if (!h || !isAlive(w, h.body)) return;
     const dt = w.timestep;
     const p = grabPoint(h);
     const target = { x: camPos.x + camDir.x * h.dist, y: camPos.y + camDir.y * h.dist, z: camPos.z + camDir.z * h.dist };
     const v = h.body.velocityAtPoint(p);
     const m = bodyMass(h.body);
     // Cancel weight so the spring is not sagging, then a 4 Hz critically damped pull.
-    const f = holdForce(p, v, target, { x: 0, y: 0, z: 0 }, m, 4, 1, m * 90);
+    const f = holdForceInto(force.current, p, v, target, ZERO, m, 4, 1, m * 90);
     f.y += m * lab.gravity;
     h.body.applyImpulseAtPoint({ x: f.x * dt, y: f.y * dt, z: f.z * dt }, p, true);
   });
@@ -178,6 +202,8 @@ export function GrabTool() {
     </>
   ) : null;
 }
+
+const ZERO: V3 = Object.freeze({ x: 0, y: 0, z: 0 }) as V3;
 
 function grabPoint(h: Held) {
   const t = h.body.translation();
@@ -198,14 +224,9 @@ export function BlastTool() {
   const flash = useRef<Mesh>(null);
   const age = useRef(1);
   useFrame((_, delta) => {
-    const i = queue.indexOf("blast");
-    if (i >= 0) {
-      queue.splice(i, 1);
+    if (take("blast")) {
       if (!ray.current) ray.current = new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
-      const r = ray.current;
-      r.origin = { x: camPos.x, y: camPos.y, z: camPos.z };
-      r.dir = { x: camDir.x, y: camDir.y, z: camDir.z };
-      const hit = world.castRay(r, 30, true, QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, undefined, (c) => c.parent()?.userData !== "pill");
+      const hit = world.castRay(aimRay(ray.current), 30, true, QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, undefined, (c) => c.parent()?.userData !== "pill");
       const center = hit
         ? { x: camPos.x + camDir.x * hit.timeOfImpact, y: camPos.y + camDir.y * hit.timeOfImpact, z: camPos.z + camDir.z * hit.timeOfImpact }
         : { x: readout.x + camDir.x * 5, y: Math.max(0.5, readout.y), z: readout.z + camDir.z * 5 };
@@ -222,8 +243,7 @@ export function BlastTool() {
     const a = age.current;
     m.visible = a < 1;
     m.scale.setScalar(0.3 + a * BLAST.radius);
-    const mat = m.material as { opacity: number };
-    mat.opacity = 0.45 * (1 - a);
+    (m.material as { opacity: number }).opacity = 0.45 * (1 - a);
   });
   return (
     <mesh ref={flash} visible={false}>
@@ -244,6 +264,7 @@ const SPAWN_KINDS: { kind: SpawnKind; radius: number; density: number; color: st
   { kind: "heavy", radius: 0.3, density: 7850, color: "#8e97a3", restitution: 0.15, friction: 0.6 },
   { kind: "beach", radius: 0.45, density: 12, color: "#efe8da", restitution: 0.7, friction: 0.6 },
 ];
+export const SPAWN_CAP = 24;
 
 let spawnSerial = 0;
 
@@ -251,15 +272,18 @@ let spawnSerial = 0;
 export function Spawner() {
   const [items, setItems] = useState<Spawned[]>([]);
   useFrame(() => {
-    const i = queue.indexOf("spawn");
-    if (i < 0) return;
-    queue.splice(i, 1);
-    spawnSerial += 1;
-    const kind = SPAWN_KINDS[spawnSerial % SPAWN_KINDS.length]!.kind;
-    const p: [number, number, number] = [camPos.x + camDir.x * 5, Math.max(1.2, camPos.y + camDir.y * 5 + 1), camPos.z + camDir.z * 5];
-    const v = { x: camDir.x * 2, y: 0, z: camDir.z * 2 };
-    const w = rollingAngularVelocity(v, 0.32);
-    setItems((prev) => [...prev.slice(-23), { id: spawnSerial, kind, position: p, linvel: [v.x, 0, v.z], angvel: [w.x, w.y, w.z] }]);
+    const n = Math.min(SPAWN_CAP, take("spawn"));
+    if (!n) return;
+    const added: Spawned[] = [];
+    for (let i = 0; i < n; i += 1) {
+      spawnSerial += 1;
+      const kind = SPAWN_KINDS[spawnSerial % SPAWN_KINDS.length]!.kind;
+      const p: [number, number, number] = [camPos.x + camDir.x * 5 + i * 0.3, Math.max(1.2, camPos.y + camDir.y * 5 + 1 + i * 0.4), camPos.z + camDir.z * 5];
+      const v = { x: camDir.x * 2, y: 0, z: camDir.z * 2 };
+      const w = rollingAngularVelocity(v, 0.32);
+      added.push({ id: spawnSerial, kind, position: p, linvel: [v.x, 0, v.z], angvel: [w.x, w.y, w.z] });
+    }
+    setItems((prev) => [...prev, ...added].slice(-SPAWN_CAP));
   });
   return (
     <>
@@ -283,4 +307,7 @@ export function Spawner() {
   );
 }
 
-export { applyForceForStep };
+/** Clear pending commands, e.g. when a scene remounts. */
+export function clearToolCommands() {
+  for (const k of Object.keys(pending) as ToolCommand[]) pending[k] = 0;
+}

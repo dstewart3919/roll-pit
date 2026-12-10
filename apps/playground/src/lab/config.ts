@@ -66,6 +66,8 @@ export type FloaterSpec = {
   id: string;
   shape: "box" | "sphere";
   size: number;
+  /** Box half extents when it is not a cube. */
+  half?: [number, number, number];
   density: number;
   color: string;
   label: string;
@@ -78,6 +80,8 @@ export const FLOATERS: FloaterSpec[] = [
   { id: "oak", shape: "box", size: 0.3, density: 1200, color: "#7a5236", label: "Oak 1200" },
   { id: "beachball", shape: "sphere", size: 0.38, density: 20, color: "#efe8da", label: "Beach ball 20" },
   { id: "steel", shape: "sphere", size: 0.22, density: 7850, color: "#8e97a3", label: "Steel 7850" },
+  // Dropped at a tilt: cell buoyancy rights it and floats it flat.
+  { id: "plank", shape: "box", size: 0.08, half: [0.85, 0.08, 0.3], density: 550, color: "#b08a5a", label: "Plank 550" },
 ];
 
 export const WELL = {
@@ -211,3 +215,44 @@ export function dominoLayout() {
   }
   return out;
 }
+
+// ───────────── Vehicle (Mechanics scene) ─────────────
+
+/**
+ * Ray-cast buggy. Rapier's DynamicRayCastVehicleController is a port of Bullet's raycast vehicle:
+ * each wheel is a ray plus a spring-damper, and tyre grip is an impulse at the contact. Suspension
+ * stiffness is per unit chassis mass (Bullet convention), so static sag is g / (wheels × k).
+ */
+export const BUGGY = {
+  start: [16.5, 1.1, 12] as [number, number, number],
+  /** Local +X is forward. Yaw +90° points it down −Z, into the arena. */
+  yaw: Math.PI / 2,
+  half: [1.05, 0.2, 0.62] as [number, number, number],
+  mass: 320,
+  wheelRadius: 0.34,
+  restLength: 0.32,
+  maxTravel: 0.28,
+  /** Per unit mass, 1/s². Sag = g / (4 k): 9 cm at game gravity. */
+  stiffness: 50,
+  /** Bullet's guidance: 0.3 and 0.5 of 2√k for compression and rebound damping. */
+  compression: 0.3 * 2 * Math.sqrt(50),
+  relaxation: 0.5 * 2 * Math.sqrt(50),
+  frictionSlip: 2.2,
+  sideFrictionStiffness: 1,
+  maxSuspensionForce: 1e5,
+  wheels: [
+    [0.72, -0.05, 0.66],
+    [0.72, -0.05, -0.66],
+    [-0.72, -0.05, 0.66],
+    [-0.72, -0.05, -0.66],
+  ] as [number, number, number][],
+  /** Newtons per wheel, all four driven. */
+  engineForce: 700,
+  brake: 25,
+  maxSteer: 0.55,
+  /** Rises toward −Z, straight down the buggy's lane. */
+  ramp: { position: [16.5, 0.75, -1] as [number, number, number], half: [1.6, 0.12, 2.6] as [number, number, number], pitch: 0.3 },
+} as const;
+
+/** Static suspension sag under the buggy's own weight: x = g / (n k). */
+export const buggySag = (g: number) => g / (BUGGY.wheels.length * BUGGY.stiffness);

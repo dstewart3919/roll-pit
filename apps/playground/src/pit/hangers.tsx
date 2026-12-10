@@ -20,6 +20,7 @@ import {
   useSphericalJoint,
 } from "@react-three/rapier";
 import type { RapierRigidBody } from "@react-three/rapier";
+import { useDisposable } from "../lab/useDisposable";
 
 const q = new Quaternion();
 const v = new Vector3();
@@ -111,7 +112,7 @@ function SpanVisual({
   color: string;
   map?: Texture;
 }) {
-  const geo = useMemo(quadGeo, []);
+  const geo = useDisposable(quadGeo);
   useFrame((state) => {
     const pa = a.current?.translation();
     const pb = b.current?.translation();
@@ -139,7 +140,7 @@ function LinkVisual({
   color: string;
   map?: Texture;
 }) {
-  const geo = useMemo(quadGeo, []);
+  const geo = useDisposable(quadGeo);
   useFrame((state) => {
     const api = body.current;
     if (!api) return;
@@ -260,7 +261,7 @@ function SegmentRope() {
     refs.current = Array.from({ length: n + 2 }, () => ({ current: null }));
   }
   const bodies = refs.current;
-  const ropeMap = useMemo(
+  const ropeMap = useDisposable(
     () =>
       paint((ctx, w, h) => {
         ctx.fillStyle = "#5c3b28";
@@ -365,7 +366,7 @@ function SegmentChain() {
     refs.current = Array.from({ length: n + 2 }, () => ({ current: null }));
   }
   const bodies = refs.current;
-  const chainMap = useMemo(
+  const chainMap = useDisposable(
     () =>
       paint((ctx, w, h) => {
         ctx.fillStyle = "#1a1f28";
@@ -479,7 +480,7 @@ function ClothSheet() {
     }
     return list;
   }, []);
-  const geo = useMemo(() => {
+  const geo = useDisposable(() => {
     const g = new BufferGeometry();
     g.setAttribute("position", new BufferAttribute(new Float32Array(count * 3), 3));
     const idx: number[] = [];

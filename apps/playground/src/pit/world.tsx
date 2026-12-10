@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CanvasTexture, RepeatWrapping, SRGBColorSpace, type Texture } from "three";
+import { CanvasTexture, MeshStandardMaterial, RepeatWrapping, SRGBColorSpace, SphereGeometry, type Texture } from "three";
 import { BallCollider, CuboidCollider, RigidBody, useAfterPhysicsStep, useRapier } from "@react-three/rapier";
 import { rollingAngularVelocity } from "@rollpit/physics-core";
 import { readout } from "./input";
@@ -7,6 +7,8 @@ import { DrivenRect, HingeTorus, Pyramid, Tetra, TorusBody, TumbleRect } from ".
 import { Gallery } from "./gallery";
 import { lab } from "../lab/store";
 import { ARENA } from "../lab/config";
+import { Anchor, InstancedLooks, useSlots } from "../lab/instanced";
+import { useDisposable } from "../lab/useDisposable";
 
 type BallSpec = {
   id: string;
@@ -224,6 +226,12 @@ export function Arena() {
 /** The original Roll Pit: shapes, joints, materials, filters and tunneling. */
 export function PitScene({ dropSignal, stripes }: { dropSignal: number; stripes: Texture[] }) {
   const [balls, setBalls] = useState<BallSpec[]>(buildBalls);
+  // One instanced mesh per stripe colour draws every ball: 4 draw calls instead of one per ball.
+  const ballSlots = useSlots();
+  const ballGeo = useDisposable(() => new SphereGeometry(1, 24, 16));
+  const ballMats = useMemo(() => stripes.map((map) => new MeshStandardMaterial({ map, roughness: 0.42, metalness: 0.06 })), [stripes]);
+  useEffect(() => () => ballMats.forEach((m) => m.dispose()), [ballMats]);
+  const ballLooks = useMemo(() => ballMats.map((material) => ({ geometry: ballGeo, material })), [ballGeo, ballMats]);
 
   useEffect(() => {
     readout.balls = balls.length;
@@ -341,12 +349,10 @@ export function PitScene({ dropSignal, stripes }: { dropSignal: number; stripes:
           restitution={0.34}
         >
           <BallCollider args={[ball.radius]} density={8} friction={0.95} restitution={0.34} />
-          <mesh castShadow receiveShadow scale={ball.radius}>
-            <sphereGeometry args={[1, 24, 16]} />
-            <meshStandardMaterial map={stripes[ball.tint]} roughness={0.42} metalness={0.06} />
-          </mesh>
+          <Anchor slots={ballSlots} id={ball.id} look={ball.tint} scale={ball.radius} />
         </RigidBody>
       ))}
+      <InstancedLooks slots={ballSlots} looks={ballLooks} capacity={48} />
 
       <Gallery stripes={stripes} />
     </>

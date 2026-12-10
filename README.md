@@ -1,6 +1,6 @@
 # Roll Pit · Physics Lab
 
-A physics playground built from the original Roll Pit. You walk a pill through three scenes (the original **Pit**, **Forces** and **Mechanics**) and a 2D contact workbench. Every station shows the engine's live numbers beside a closed-form prediction.
+A physics playground built from the original Roll Pit. You walk a pill through three scenes (the original **Pit**, **Forces** and **Mechanics**, which has a drivable ray-cast buggy) and a 2D contact workbench. Every station shows the engine's live numbers beside a closed-form prediction.
 
 The physics math lives in **`@rollpit/physics-core`**: a zero-dependency TypeScript package with no renderer and no physics backend, written to drop into a larger engine.
 
@@ -11,18 +11,23 @@ packages/physics-core/   engine-agnostic math (zero deps, runs in browser, Node,
   src/sim2d/             discrete vs continuous 2D sim (Contact workbench)
   src/dynamics/          integrators, forces, contact impulses, projectiles, oscillators, rolling, materials
   src/character/         backend-agnostic kinematic character motor
-  test/                  35 unit tests against analytic physics
+  test/                  38 unit tests against analytic physics
+  bench/                 force-evaluation micro-benchmark
 
 apps/playground/         Vite + React + react-three-fiber + Rapier
   src/lab/               the seam between core and Rapier
     config.ts            station layout and tuning (plain data)
-    systems.ts           force-field systems: fan, pool, well, conveyor (no React)
+    systems.ts           force-field systems: fan, pool, well, conveyor (no React, broad-phase queries)
     pillStep.ts          the character's whole Rapier adapter
-    bodies.ts            body facts and true-mass impulses for Rapier
+    vehicle.ts           the buggy's Rapier adapter
+    bodies.ts            body facts, true-mass impulses, region queries
+    safe.ts, guard.tsx   body liveness, crash recovery, adaptive quality
+    instanced.tsx        instanced rendering for many bodies
     store.ts, tools.tsx  lab state, time control, grab, blast, spawn
   src/pit/               scenes, props, HUD
   src/contact/           2D workbench UI
-  test/                  14 headless Rapier integration tests
+  test/                  21 headless Rapier integration tests (incl. crash regressions, buggy)
+  bench/                 force-field systems benchmark
 ```
 
 ## Run
@@ -30,7 +35,8 @@ apps/playground/         Vite + React + react-three-fiber + Rapier
 ```bash
 npm install
 npm run dev        # http://localhost:8080
-npm test           # 35 core + 14 Rapier integration tests
+npm test           # 38 core + 21 Rapier integration tests
+npm run bench      # force evaluation and force-field system timings
 npm run typecheck
 npm run build      # static site in apps/playground/dist (relative paths, host anywhere)
 ```
@@ -41,9 +47,9 @@ A GitHub Pages workflow is included (`.github/workflows/pages.yml`). Push to `ma
 
 ## Controls
 
-Desktop: click to look · WASD move · Space jump · Shift run · click or E grab, click again to throw · right-click drops · wheel changes reach · Q spawn · B blast · P pause · . step · G cycle gravity · C colliders · R reset · 1–3 scenes.
+Desktop: click to look · WASD move · Space jump · Shift run · click or E grab, click again to throw · right-click drops · wheel changes reach · Q spawn · B blast · V drive the buggy (Mechanics) · P pause · . step · G cycle gravity · C colliders · R reset · 1–3 scenes.
 
-Touch: stick, Run, Jump, Grab and Throw buttons. Drag to look. The sliders icon opens lab controls and station jumps.
+Touch: stick, Run, Jump (Brake while driving), Grab and Throw buttons. Drag to look. The sliders icon opens lab controls and station jumps.
 
 ## Engine notes (for the super engine)
 

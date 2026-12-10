@@ -1,10 +1,18 @@
-import { addScaled3, dot3, len3, norm3, scale3, sub3, type V3 } from "../math/vec3.ts";
+import { norm3, scale3, type V3 } from "../math/vec3.ts";
 
 /**
  * Force models. Each returns a force in newtons (or an impulse in N·s where
  * noted) for one body. They take plain numbers and vectors, so any backend can
  * call them: Rapier (`addForce` / `applyImpulse`), a custom particle system, or
  * a server-side simulation.
+ *
+ * Every model comes in two forms:
+ *   fooForce(...)            returns a new vector. Convenient, and fine for one-off calls.
+ *   fooForceInto(out, ...)   writes into `out` and allocates nothing. Use it in per-body,
+ *                            per-step loops (force fields over hundreds of bodies), where
+ *                            short-lived vectors become garbage-collector pauses. `out` may
+ *                            alias an input.
+ * The pure form calls the Into form, so both are always numerically identical.
  *
  * Units: SI. Metres, kilograms, seconds.
  */
@@ -21,6 +29,8 @@ export const CD = {
   streamlined: 0.04,
 } as const;
 
+const fresh = (): V3 => ({ x: 0, y: 0, z: 0 });
+
 /** Weight: F = m g. */
 export const gravityForce = (mass: number, g: V3): V3 => scale3(g, mass);
 
@@ -31,10 +41,14 @@ export const linearDrag = (v: V3, b: number): V3 => scale3(v, -b);
  * Quadratic (Newtonian) drag, F = −½ ρ C_d A |v| v. Right for game-scale objects moving through air or water.
  * `v` is velocity relative to the fluid.
  */
-export function quadraticDrag(v: V3, rho: number, cd: number, area: number): V3 {
-  const speed = len3(v);
-  return scale3(v, -0.5 * rho * cd * area * speed);
+export function quadraticDragInto(out: V3, v: V3, rho: number, cd: number, area: number): V3 {
+  const k = -0.5 * rho * cd * area * Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+  out.x = v.x * k;
+  out.y = v.y * k;
+  out.z = v.z * k;
+  return out;
 }
+export const quadraticDrag = (v: V3, rho: number, cd: number, area: number): V3 => quadraticDragInto(fresh(), v, rho, cd, area);
 
 /** Terminal velocity where weight balances quadratic drag: v_t = √(2 m g / (ρ C_d A)). */
 export function terminalVelocity(mass: number, g: number, rho: number, cd: number, area: number): number {
@@ -45,9 +59,17 @@ export function terminalVelocity(mass: number, g: number, rho: number, cd: numbe
  * Wind is drag against the air's velocity, not a constant push. A body already
  * moving at wind speed feels nothing.
  */
-export function windForce(v: V3, wind: V3, rho: number, cd: number, area: number): V3 {
-  return quadraticDrag(sub3(v, wind), rho, cd, area);
+export function windForceInto(out: V3, v: V3, wind: V3, rho: number, cd: number, area: number): V3 {
+  const rx = v.x - wind.x;
+  const ry = v.y - wind.y;
+  const rz = v.z - wind.z;
+  const k = -0.5 * rho * cd * area * Math.sqrt(rx * rx + ry * ry + rz * rz);
+  out.x = rx * k;
+  out.y = ry * k;
+  out.z = rz * k;
+  return out;
 }
+export const windForce = (v: V3, wind: V3, rho: number, cd: number, area: number): V3 => windForceInto(fresh(), v, wind, rho, cd, area);
 
 /** Volume of a sphere of radius r below a fluid surface. `depth` = surfaceY − centerY. Spherical cap: V = π h² (3r − h) / 3. */
 export function sphereSubmergedVolume(r: number, depth: number): number {
@@ -79,28 +101,94 @@ export type FluidVolume = {
 };
 
 /**
- * Buoyancy plus fluid drag for a sphere, in one call. Drag scales with how much of the body is wet.
- * Returns zero above the surface.
+ * Buoyancy plus fluid drag for a sphere, written into `out`. Drag scales with how much of the
+ * body is wet. Returns the submerged fraction (0 above the surface, `out` zeroed).
  */
-export function fluidForceOnSphere(
-  center: V3,
-  v: V3,
-  radius: number,
-  mass: number,
+export function fluidForceOnSphereInto(out: V3, center: V3, v: V3, radius: number, mass: number, fluid: FluidVolume, g: V3): number {
+  const vol = sphereSubmergedVolume(radius, fluid.surfaceY - center.y);
+  if (vol <= 0) {
+    out.x = 0;
+    out.y = 0;
+    out.z = 0;
+    return 0;
+  }
+  const fraction = vol / ((4 / 3) * Math.PI * radius * radius * radius);
+  const rx = fluid.flow ? v.x - fluid.flow.x : v.x;
+  const ry = fluid.flow ? v.y - fluid.flow.y : v.y;
+  const rz = fluid.flow ? v.z - fluid.flow.z : v.z;
+  const lin = -fluid.linearDamping * mass * fraction;
+  const quad = -0.5 * fluid.density * fluid.dragCd * Math.PI * radius * radius * fraction * Math.sqrt(rx * rx + ry * ry + rz * rz);
+  const b = -fluid.density * vol;
+  out.x = g.x * b + rx * (lin + quad);
+  out.y = g.y * b + ry * (lin + quad);
+  out.z = g.z * b + rz * (lin + quad);
+  return fraction;
+}
+
+export function fluidForceOnSphere(center: V3, v: V3, radius: number, mass: number, fluid: FluidVolume, g: V3): { force: V3; submerged: number; fraction: number } {
+  const force = fresh();
+  const fraction = fluidForceOnSphereInto(force, center, v, radius, mass, fluid, g);
+  return { force, submerged: fraction * (4 / 3) * Math.PI * radius ** 3, fraction };
+}
+
+/**
+ * Sample-point ("voxel") buoyancy for any shape and orientation, the method used for boats in
+ * games. The body is split into cells. Each cell carries a share of the volume, and the part
+ * of each cell below the surface pushes up at the cell's own position. Because the forces act
+ * at different points, the result includes torque: a tilted box rights itself, and a plank
+ * floats flat.
+ *
+ * `cells` are cell centres in world space, each of height `cellSize`. `vel(i)` gives the
+ * velocity of cell i (body velocity at that point), for per-cell drag. Cell forces are
+ * written into `outForces` (length ≥ cells), and the call returns the total submerged
+ * fraction. Apply each force at its cell.
+ */
+export function cellBuoyancyInto(
+  outForces: V3[],
+  cells: V3[],
+  cellVolume: number,
+  cellSize: number,
+  vel: (i: number) => V3,
   fluid: FluidVolume,
   g: V3,
-): { force: V3; submerged: number; fraction: number } {
-  const depth = fluid.surfaceY - center.y;
-  const vol = sphereSubmergedVolume(radius, depth);
-  const total = (4 / 3) * Math.PI * radius ** 3;
-  const fraction = total > 0 ? vol / total : 0;
-  if (vol <= 0) return { force: { x: 0, y: 0, z: 0 }, submerged: 0, fraction: 0 };
-  const rel = fluid.flow ? sub3(v, fluid.flow) : v;
-  let f = buoyancyForce(vol, fluid.density, g);
-  f = addScaled3(f, rel, -fluid.linearDamping * mass * fraction);
-  const area = Math.PI * radius * radius * fraction;
-  f = addScaled3(f, quadraticDrag(rel, fluid.density, fluid.dragCd, area), 1);
-  return { force: f, submerged: vol, fraction };
+  massPerCell: number,
+): number {
+  let wet = 0;
+  const gm = Math.sqrt(g.x * g.x + g.y * g.y + g.z * g.z);
+  for (let i = 0; i < cells.length; i += 1) {
+    const c = cells[i]!;
+    const out = outForces[i]!;
+    // Fraction of the cell below the surface, treating it as a cube of side cellSize.
+    const f = Math.min(1, Math.max(0, (fluid.surfaceY - (c.y - cellSize / 2)) / cellSize));
+    if (f <= 0) {
+      out.x = 0;
+      out.y = 0;
+      out.z = 0;
+      continue;
+    }
+    wet += f;
+    const v = vel(i);
+    const rx = fluid.flow ? v.x - fluid.flow.x : v.x;
+    const ry = fluid.flow ? v.y - fluid.flow.y : v.y;
+    const rz = fluid.flow ? v.z - fluid.flow.z : v.z;
+    const lin = -fluid.linearDamping * massPerCell * f;
+    const quad = -0.5 * fluid.density * fluid.dragCd * cellSize * cellSize * f * Math.sqrt(rx * rx + ry * ry + rz * rz);
+    const lift = fluid.density * cellVolume * f * gm;
+    out.x = rx * (lin + quad) - (g.x / (gm || 1)) * lift;
+    out.y = ry * (lin + quad) - (g.y / (gm || 1)) * lift;
+    out.z = rz * (lin + quad) - (g.z / (gm || 1)) * lift;
+  }
+  return cells.length ? wet / cells.length : 0;
+}
+
+/** Local-space cell centres for an n×n×n grid filling a box with half extents h. */
+export function boxCells(hx: number, hy: number, hz: number, n = 3): V3[] {
+  const out: V3[] = [];
+  for (let i = 0; i < n; i += 1)
+    for (let j = 0; j < n; j += 1)
+      for (let k = 0; k < n; k += 1)
+        out.push({ x: -hx + ((2 * i + 1) * hx) / n, y: -hy + ((2 * j + 1) * hy) / n, z: -hz + ((2 * k + 1) * hz) / n });
+  return out;
 }
 
 /**
@@ -108,12 +196,19 @@ export function fluidForceOnSphere(
  * F = G M m r̂ / (r² + ε²). Softening stops the force blowing up as r → 0.
  * Pass a negative `gm` for a repulsor.
  */
-export function attractorForce(pos: V3, mass: number, center: V3, gm: number, softening = 0.5): V3 {
-  const d = sub3(center, pos);
-  const r2 = dot3(d, d) + softening * softening;
-  const r = Math.sqrt(r2);
-  return scale3(d, (gm * mass) / (r2 * r));
+export function attractorForceInto(out: V3, pos: V3, mass: number, center: V3, gm: number, softening = 0.5): V3 {
+  const dx = center.x - pos.x;
+  const dy = center.y - pos.y;
+  const dz = center.z - pos.z;
+  const r2 = dx * dx + dy * dy + dz * dz + softening * softening;
+  const k = (gm * mass) / (r2 * Math.sqrt(r2));
+  out.x = dx * k;
+  out.y = dy * k;
+  out.z = dz * k;
+  return out;
 }
+export const attractorForce = (pos: V3, mass: number, center: V3, gm: number, softening = 0.5): V3 =>
+  attractorForceInto(fresh(), pos, mass, center, gm, softening);
 
 /** Orbital speed of a circular orbit at radius r around an attractor of strength GM (unsoftened): v = √(GM / r). */
 export const circularOrbitSpeed = (gm: number, r: number): number => Math.sqrt(gm / r);
@@ -127,36 +222,51 @@ export const softenedOrbitSpeed = (gm: number, r: number, softening: number): nu
  * F = −k (|d| − L₀) d̂ − c (Δv · d̂) d̂. Damping acts only along the spring axis, so it does not eat swing.
  * Use `restLength = 0` for a pull-to-point spring (grab tools, magnets).
  */
-export function springDamperForce(
-  pos: V3,
-  vel: V3,
-  anchor: V3,
-  anchorVel: V3,
-  k: number,
-  c: number,
-  restLength = 0,
-): V3 {
-  const d = sub3(pos, anchor);
-  const L = len3(d);
-  if (L < 1e-9) return scale3(sub3(vel, anchorVel), -c);
-  const n = scale3(d, 1 / L);
-  const relV = dot3(sub3(vel, anchorVel), n);
-  return scale3(n, -k * (L - restLength) - c * relV);
+export function springDamperForceInto(out: V3, pos: V3, vel: V3, anchor: V3, anchorVel: V3, k: number, c: number, restLength = 0): V3 {
+  const dx = pos.x - anchor.x;
+  const dy = pos.y - anchor.y;
+  const dz = pos.z - anchor.z;
+  const vx = vel.x - anchorVel.x;
+  const vy = vel.y - anchorVel.y;
+  const vz = vel.z - anchorVel.z;
+  const L = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (L < 1e-9) {
+    out.x = -c * vx;
+    out.y = -c * vy;
+    out.z = -c * vz;
+    return out;
+  }
+  const nx = dx / L;
+  const ny = dy / L;
+  const nz = dz / L;
+  const s = -k * (L - restLength) - c * (vx * nx + vy * ny + vz * nz);
+  out.x = nx * s;
+  out.y = ny * s;
+  out.z = nz * s;
+  return out;
 }
+export const springDamperForce = (pos: V3, vel: V3, anchor: V3, anchorVel: V3, k: number, c: number, restLength = 0): V3 =>
+  springDamperForceInto(fresh(), pos, vel, anchor, anchorVel, k, c, restLength);
 
 /**
  * Pull-to-point controller as a stable spring-damper, tuned by frequency and damping ratio rather than k and c,
  * so it behaves the same for light and heavy bodies.
  * ω = 2π f, k = m ω², c = 2 m ζ ω. A ζ of 1 is critically damped.
  */
-export function holdForce(pos: V3, vel: V3, target: V3, targetVel: V3, mass: number, hz = 4, zeta = 1, maxForce = Infinity): V3 {
+export function holdForceInto(out: V3, pos: V3, vel: V3, target: V3, targetVel: V3, mass: number, hz = 4, zeta = 1, maxForce = Infinity): V3 {
   const w = 2 * Math.PI * hz;
-  const k = mass * w * w;
-  const c = 2 * mass * zeta * w;
-  const f = springDamperForce(pos, vel, target, targetVel, k, c, 0);
-  const m = len3(f);
-  return m > maxForce ? scale3(f, maxForce / m) : f;
+  springDamperForceInto(out, pos, vel, target, targetVel, mass * w * w, 2 * mass * zeta * w, 0);
+  const m = Math.sqrt(out.x * out.x + out.y * out.y + out.z * out.z);
+  if (m > maxForce) {
+    const s = maxForce / m;
+    out.x *= s;
+    out.y *= s;
+    out.z *= s;
+  }
+  return out;
 }
+export const holdForce = (pos: V3, vel: V3, target: V3, targetVel: V3, mass: number, hz = 4, zeta = 1, maxForce = Infinity): V3 =>
+  holdForceInto(fresh(), pos, vel, target, targetVel, mass, hz, zeta, maxForce);
 
 export type Falloff = "none" | "linear" | "quadratic";
 
@@ -164,20 +274,15 @@ export type Falloff = "none" | "linear" | "quadratic";
  * Explosion impulse. Radial from `center`, scaled by falloff and capped at `radius`.
  * `lift` tilts the direction upward (0–1) for the classic game look. Returns N·s, so apply it once.
  */
-export function radialImpulse(
-  pos: V3,
-  center: V3,
-  strength: number,
-  radius: number,
-  falloff: Falloff = "linear",
-  lift = 0,
-): V3 {
-  const d = sub3(pos, center);
-  const r = len3(d);
-  if (r > radius) return { x: 0, y: 0, z: 0 };
+export function radialImpulse(pos: V3, center: V3, strength: number, radius: number, falloff: Falloff = "linear", lift = 0): V3 {
+  const dx = pos.x - center.x;
+  const dy = pos.y - center.y;
+  const dz = pos.z - center.z;
+  const r = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (r > radius) return fresh();
   const t = r / radius;
   const k = falloff === "none" ? 1 : falloff === "linear" ? 1 - t : (1 - t) * (1 - t);
-  let dir = r > 1e-6 ? scale3(d, 1 / r) : { x: 0, y: 1, z: 0 };
+  let dir = r > 1e-6 ? { x: dx / r, y: dy / r, z: dz / r } : { x: 0, y: 1, z: 0 };
   if (lift > 0) dir = norm3({ x: dir.x, y: dir.y + lift, z: dir.z });
   return scale3(dir, strength * k);
 }
@@ -186,14 +291,26 @@ export function radialImpulse(
  * Conveyor belt: friction drags the body's in-plane velocity toward the belt velocity.
  * `grip` is the response rate in 1/s. `maxAccel` stands in for μ g, the most friction can deliver.
  */
-export function conveyorForce(v: V3, beltVelocity: V3, mass: number, grip: number, maxAccel: number, up: V3 = { x: 0, y: 1, z: 0 }): V3 {
-  const vPlane = sub3(v, scale3(up, dot3(v, up)));
-  const slip = sub3(beltVelocity, vPlane);
-  let a = scale3(slip, grip);
-  const am = len3(a);
-  if (am > maxAccel) a = scale3(a, maxAccel / am);
-  return scale3(a, mass);
+export function conveyorForceInto(out: V3, v: V3, beltVelocity: V3, mass: number, grip: number, maxAccel: number, up: V3 = UP_Y): V3 {
+  const vu = v.x * up.x + v.y * up.y + v.z * up.z;
+  let ax = (beltVelocity.x - (v.x - up.x * vu)) * grip;
+  let ay = (beltVelocity.y - (v.y - up.y * vu)) * grip;
+  let az = (beltVelocity.z - (v.z - up.z * vu)) * grip;
+  const am = Math.sqrt(ax * ax + ay * ay + az * az);
+  if (am > maxAccel) {
+    const s = maxAccel / am;
+    ax *= s;
+    ay *= s;
+    az *= s;
+  }
+  out.x = ax * mass;
+  out.y = ay * mass;
+  out.z = az * mass;
+  return out;
 }
+const UP_Y: V3 = Object.freeze({ x: 0, y: 1, z: 0 }) as V3;
+export const conveyorForce = (v: V3, beltVelocity: V3, mass: number, grip: number, maxAccel: number, up: V3 = UP_Y): V3 =>
+  conveyorForceInto(fresh(), v, beltVelocity, mass, grip, maxAccel, up);
 
 /** Impulse that changes a body's velocity by Δv: J = m Δv. Handy for "launch at exactly this speed". */
 export const impulseForDeltaV = (mass: number, dv: V3): V3 => scale3(dv, mass);

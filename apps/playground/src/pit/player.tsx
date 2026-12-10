@@ -6,7 +6,7 @@ import { QueryFilterFlags, type KinematicCharacterController, type Ray } from "@
 import { Quaternion, Vector3, type Mesh } from "three";
 import { createMotorState, type MotorInput } from "@rollpit/physics-core";
 import { stepPill } from "../lab/pillStep";
-import { held, look, readout, teleport, touch } from "./input";
+import { follow, held, look, readout, teleport, touch } from "./input";
 import { oneWayTop, surfaceVelocity } from "./oneway";
 import { PILL_HALF, PILL_MASS, PILL_MOTOR, PILL_RADIUS } from "./tune";
 import { lab } from "../lab/store";
@@ -93,12 +93,14 @@ export function PillPlayer() {
     if (held.has("KeyD") || held.has("ArrowRight")) ix += 1;
     if (held.has("KeyW") || held.has("ArrowUp")) iz += 1;
     if (held.has("KeyS") || held.has("ArrowDown")) iz -= 1;
+    // While driving, the controls belong to the buggy and the pill stands parked.
+    const parked = lab.driving;
     const input: MotorInput = {
-      moveX: ix,
-      moveZ: iz,
+      moveX: parked ? 0 : ix,
+      moveZ: parked ? 0 : iz,
       yaw: look.yaw,
-      sprint: held.has("ShiftLeft") || held.has("ShiftRight") || touch.sprint,
-      jump: held.has("Space") || touch.jump,
+      sprint: !parked && (held.has("ShiftLeft") || held.has("ShiftRight") || touch.sprint),
+      jump: !parked && (held.has("Space") || touch.jump),
     };
 
     const step = stepPill({
@@ -164,6 +166,13 @@ export function PillPlayer() {
     readout.y = _focus.y;
     readout.z = _focus.z;
     if (stepped.current) readout.ready = true;
+    if (follow.active) {
+      // Chase camera: aim at the vehicle and swing the view round behind its heading.
+      _focus.set(follow.x, follow.y, follow.z);
+      let d = follow.yaw - look.yaw;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      look.yaw += d * (1 - Math.exp(-3 * dt));
+    }
 
     const yaw = look.yaw;
     const fx = -Math.sin(yaw);

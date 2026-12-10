@@ -2,12 +2,16 @@
   "name": "roll-pit-physics-lab",
   "private": true,
   "type": "module",
-  "workspaces": ["packages/*", "apps/*"],
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
     "dev": "npm run dev -w @rollpit/playground",
     "build": "npm run build -w @rollpit/playground",
     "preview": "npm run preview -w @rollpit/playground",
     "test": "npm test -w @rollpit/physics-core && npm test -w @rollpit/playground",
-    "typecheck": "npm run typecheck -w @rollpit/physics-core && npm run typecheck -w @rollpit/playground"
+    "typecheck": "npm run typecheck -w @rollpit/physics-core && npm run typecheck -w @rollpit/playground",
+    "bench": "npm run bench -w @rollpit/physics-core && npm run bench -w @rollpit/playground"
   }
 }

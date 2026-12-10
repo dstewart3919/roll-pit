@@ -33,7 +33,7 @@ The pill starts at the near end (+Z). The gold ring is ahead, the wedge ramp is 
 | Station | Physics | Prediction vs engine (live readout) |
 |---|---|---|
 | Updraft fan | Quadratic drag on velocity relative to the air. Hover height where wind speed = terminal velocity | Beach ball hovers at 3.4 m, predicted 3.3 m. Steel sinks |
-| Buoyancy pool | Archimedes, spherical-cap and box displacement, fluid drag and angular damping | Pine 50% under (pred. 50%), balsa 16% (16%), ice 91% (92%), beach ball 2% (2%) |
+| Buoyancy pool | Archimedes. Exact spherical cap for balls, 27-cell sample-point buoyancy (with torque) for boxes, fluid drag | Pine 50% under (pred. 50%), balsa 16% (16%), ice 91% (92%), beach ball 2% (2%). The plank dropped at a tilt floats flat (0°) at 55% (pred. 55%) |
 | Gravity well | Softened inverse-square attractor. Moons launched at circular-orbit speed | Orbit radius held within 3% over 8 s |
 | Conveyor | Surface velocity. Friction drags bodies toward belt speed, capped at μg. The pill rides it | Crates reach 3.00 m/s. The pill rides at belt speed |
 | Launcher | Ballistics with optional quadratic drag. Prediction uses Rapier's own integrator and substep count | Worst in-flight error 0.1 mm (drag off), 0.01 mm (drag on) |
@@ -48,10 +48,11 @@ The pill starts at the near end (+Z). The gold ring is ahead, the wedge ramp is 
 | Collision track | Momentum conservation, coefficient of restitution | Equal-mass elastic swap: 0.00 / 4.00 m/s measured vs 0.00 / 4.00 predicted, KE kept 100% |
 | Domino arc | Chain reaction (stored potential energy) | All 26 fall |
 | Motor turnstile | Revolute joint, velocity motor, torque vs load | Holds 1.19 of 1.20 rad/s unloaded |
+| Ray-cast buggy | Rapier's DynamicRayCastVehicleController (Bullet-style ray + spring-damper wheels), all-wheel drive, a jump ramp. Press V or Drive | Sag within 35% of g/(4k), launch acceleration within 0.6–1.2× of F/m, brakes to a stop (headless tests) |
 
 ### Lab tools (every scene)
 
-Pause, single step, ¼× and ½× slow motion, gravity presets, grab (critically damped spring at the grab point), throw, blast (radial impulse with falloff), spawn (real densities: wood, rubber, steel, beach ball), collider debug view, force-field gizmos, and station jumps.
+Pause, single step, ¼× and ½× slow motion, gravity presets, grab (critically damped spring at the grab point), throw, blast (radial impulse with falloff), spawn (real densities: wood, rubber, steel, beach ball), collider debug view, force-field gizmos, station jumps, and driving the buggy (V).
 
 ### 2D Contact workbench
 
@@ -84,6 +85,46 @@ Checked and found correct, unchanged apart from moving it into physics-core with
 - **Rapier ignores `setLinvel` on position-based kinematic bodies.** Moving kinematic obstacles must be velocity-based for the character step to hide their motion.
 - **Combine rules are per contact pair.** Priority runs average < min < multiply < max. physics-core's `combine()` mirrors it.
 
+## Stability and performance pass
+
+### The Forces-tab crash
+
+The crash came from Rapier's WASM, not from the force maths. **Any call on a body that has been removed traps ("unreachable"), and after that every call into that world fails with "recursive use of an object detected".** The physics freezes, and because the render loop throws on every frame, the canvas freezes with it. Two everyday paths reached it, both now regression tests:
+
+| Path | What happened |
+|---|---|
+| Grab something, then switch scene (or Reset) | The grab tool restored the body's damping during unmount, on a freed world. React unmounted the whole app: blank screen |
+| Grab the launcher shell and Fire again, or grab a spawned item and keep spawning past the cap | The held body was removed, and the grab tool touched it: world poisoned, pill frozen, 122 errors |
+
+A second trap made the obvious fix wrong: **`world.bodies.contains(handle)` is `true` for a stale handle once Rapier reuses the slot**, and `getRigidBody` returns the new body. Liveness is now an identity check (`isAlive(world, body)`: `world.getRigidBody(body.handle) === body`). On top of that:
+- The tool command queue is consumed every frame. A missed grab or a throw with nothing held no longer fires seconds later.
+- `WorldGuard` makes freeing a poisoned world harmless.
+- `CrashGuard` rebuilds the scene with a fresh world if a poison error ever appears, and gives up with a reload panel after three errors in 20 s.
+- `SceneBoundary` catches React errors around the canvas.
+
+### GPU memory leak
+
+Hand-built geometries, line materials and canvas textures were never disposed, because React Three Fiber only disposes what it creates from JSX. Each Pit → Forces → Mechanics cycle leaked about 24 geometries and 2 textures. After 30 switches there were 362 live geometries instead of 122, and 30 textures instead of 10. On a phone that ends in a lost WebGL context. `useDisposable` fixes it: geometries hold at 53 and textures at 6 after 30 switches, and the JS heap after GC is flat (15.4 → 17.6 MB over 90 switches).
+
+### Measured gains
+
+| Change | Before | After |
+|---|---|---|
+| Force fields query Rapier's broad-phase for bodies inside their box, instead of scanning all bodies (`forEachDynamicInBox`) | 449.5 µs/step at 400 bodies, 1 610 µs at 1 500 | 101–115 µs at 400, 293 µs at 1 500 (4–5.5×) |
+| Allocation-free `…Into(out, …)` force functions and scratch vectors (gl-matrix style) | 42–47 ms per 3.6 M force evaluations | 16.5–17.4 ms (2.6–2.7×), and no per-step garbage |
+| Box buoyancy summed in JS and applied as one impulse and one torque, instead of 27 engine calls | — | 27 cells for the price of 2 engine calls |
+| Pit balls and dominoes drawn by instanced meshes (`InstancedLooks`); bodies keep their own colliders | Pit 115 draw calls, Mechanics 68 | Pit 90, Mechanics 46 |
+| Adaptive resolution (`QualityGovernor`) | Fixed DPR up to 1.5 | Drops to DPR 1 if frames average under 40 fps |
+
+Run them yourself with `npm run bench`.
+
+### Engine facts added by this pass
+
+- Removed-body access poisons a Rapier world permanently. Freeing a poisoned world also throws.
+- `contains()` and `getRigidBody()` match by slot index, not generation.
+- React Three Fiber keeps its loop alive after an exception, but every throwing frame skips the draw, so a poisoned world looks like a frozen screen.
+- The vehicle controller's rolling direction follows the axle: with suspension −Y, axle +Z drives along local +X, and positive steer turns left.
+
 ## Deliberately out of scope
 
-Volumetric fluids and soft bodies (the pool is a buoyancy force model, not a fluid sim), heightfields (the mound is a trimesh), and vehicles. These are good next stations.
+Volumetric fluids and soft bodies (the pool is a buoyancy force model, not a fluid sim), heightfields (the mound is a trimesh), and ragdolls. These are good next stations.

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { BallCollider, RigidBody, useAfterPhysicsStep, useBeforePhysicsStep } from "@react-three/rapier";
 import type { RapierRigidBody } from "@react-three/rapier";
@@ -8,6 +8,7 @@ import { LAUNCHER, SOLVER_ITERATIONS } from "../../lab/config";
 import { simDt, useLab } from "../../lab/store";
 import { applyForceForStep } from "../../lab/bodies";
 import { fmt, useStation } from "../../lab/useStation";
+import { disposeObject, useDisposable } from "../../lab/useDisposable";
 
 const MAX_PTS = 600;
 
@@ -47,8 +48,8 @@ export function Launcher() {
   const shell = useRef<RapierRigidBody>(null);
   const trail = useRef<V3[]>([]);
   const landed = useRef<{ predicted: number; actual: number | null; flight: number; worst: number; points: V3[] } | null>(null);
-  const trailGeo = useMemo(lineGeo, []);
-  const predGeo = useMemo(lineGeo, []);
+  const trailGeo = useDisposable(lineGeo);
+  const predGeo = useDisposable(lineGeo);
   // Dotted prediction: LineSegments draws every other gap. Solid trail for the real flight.
   const predLine = useMemo(() => new LineSegments(predGeo, new LineBasicMaterial({ color: "#e4a15a" })), [predGeo]);
   const trailLine = useMemo(() => {
@@ -56,6 +57,8 @@ export function Launcher() {
     l.frustumCulled = false;
     return l;
   }, [trailGeo]);
+  useEffect(() => () => disposeObject(predLine), [predLine]);
+  useEffect(() => () => disposeObject(trailLine), [trailLine]);
   predLine.frustumCulled = false;
   const [px, py, pz] = LAUNCHER.position;
   const mass = LAUNCHER.shellMass;

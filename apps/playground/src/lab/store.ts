@@ -19,6 +19,14 @@ export type LabState = {
   /** Bumped once per requested single step while paused. */
   stepNonce: number;
   grabbing: boolean;
+  /** Short message shown briefly at the top of the screen. */
+  notice: string | null;
+  /** Set when the physics engine keeps failing; shows a reload panel. */
+  fatal: string | null;
+  /** Rendering quality, lowered automatically when frames run long. */
+  quality: "high" | "low";
+  /** The pill is parked and the controls drive the buggy. */
+  driving: boolean;
 };
 
 export const lab: LabState = {
@@ -31,6 +39,10 @@ export const lab: LabState = {
   epoch: 0,
   stepNonce: 0,
   grabbing: false,
+  notice: null,
+  fatal: null,
+  quality: "high",
+  driving: false,
 };
 
 const listeners = new Set<() => void>();

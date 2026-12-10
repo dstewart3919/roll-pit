@@ -149,7 +149,7 @@ function IconButton({ label, onClick, children, pressed }: { label: string; onCl
 }
 
 /** Jump chips for every station in the scene: stand a few metres back, facing it. */
-function StationJumps() {
+function StationJumps({ onJump }: { onJump: () => void }) {
   const scene = useLab((s) => s.scene);
   const epoch = useLab((s) => s.epoch);
   const [list, setList] = useState<Station[]>([]);
@@ -175,6 +175,7 @@ function StationJumps() {
             const px = x + (dx / d) * 3.5;
             const pz = z + (dz / d) * 3.5;
             teleport.to = { x: px, y: 1.3, z: pz, yaw: Math.atan2(px - x, pz - z) };
+            onJump();
           }}
         >
           {st.title}
@@ -184,7 +185,7 @@ function StationJumps() {
   );
 }
 
-function LabControls({ onDrop, onReset }: { onDrop: () => void; onReset: () => void }) {
+function LabControls({ onDrop, onReset, onJump }: { onDrop: () => void; onReset: () => void; onJump: () => void }) {
   const paused = useLab((s) => s.paused);
   const timeScale = useLab((s) => s.timeScale);
   const gravity = useLab((s) => s.gravity);
@@ -244,7 +245,7 @@ function LabControls({ onDrop, onReset }: { onDrop: () => void; onReset: () => v
           <RotateCcw className="size-4" aria-hidden />
         </IconButton>
       </div>
-      <StationJumps />
+      <StationJumps onJump={onJump} />
     </div>
   );
 }
@@ -290,7 +291,12 @@ function StationCard() {
     const id = window.setInterval(() => {
       let best: Station | null = null;
       let bestD = Infinity;
+      if (lab.driving) {
+        best = stations.get("buggy") ?? null;
+        bestD = 0;
+      }
       for (const s of stations.values()) {
+        if (lab.driving) break;
         if (s.scene !== scene) continue;
         const d = Math.hypot(s.where[0] - readout.x, s.where[2] - readout.z);
         if (d < s.reach && d < bestD) {
@@ -306,7 +312,7 @@ function StationCard() {
 
   if (!st) return null;
   return (
-    <section data-ui aria-label={st.title} className="pointer-events-auto w-full rounded-lg border border-border bg-card/92 p-3 backdrop-blur-sm md:w-96">
+    <section data-ui aria-label={st.title} className="pointer-events-auto max-h-[42vh] w-full overflow-y-auto rounded-lg border border-border bg-card/92 p-3 backdrop-blur-sm md:max-h-[60vh] md:w-96">
       <button type="button" data-ui className="flex w-full items-center justify-between gap-2 text-left" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <span>
           <span className="block text-xs font-medium text-accent">Station</span>
@@ -349,6 +355,7 @@ export function Hud({ locked, onDrop, onReset, onContact }: { locked: boolean; o
   const lookRef = useRef({ x: 0, y: 0 });
   const scene = useLab((s) => s.scene);
   const grabbing = useLab((s) => s.grabbing);
+  const driving = useLab((s) => s.driving);
   const [panel, setPanel] = useState(() => typeof window !== "undefined" && window.innerWidth >= 768);
 
   useEffect(() => {
@@ -405,12 +412,13 @@ export function Hud({ locked, onDrop, onReset, onContact }: { locked: boolean; o
             settling…
           </p>
           <p className="mt-1.5 hidden text-xs leading-relaxed text-muted md:block">
-            {locked ? "Esc frees the mouse." : "Click the scene to look."} WASD move · Space jump · Shift run · Click or E grab · click again to throw · right-click drops · wheel sets reach · Q spawn · B blast · P pause · 1–3 scenes
+            {locked ? "Esc frees the mouse." : "Click the scene to look."} WASD move · Space jump · Shift run · Click or E grab · click again to throw · right-click drops · wheel sets reach · Q spawn · B blast · V drive the buggy · P pause · 1–3 scenes
           </p>
         </div>
         {panel ? (
           <div data-ui className="pointer-events-auto rounded-lg border border-border bg-card/90 p-2.5 backdrop-blur-sm">
-            <LabControls onDrop={onDrop} onReset={onReset} />
+            {/* On a phone the panel covers the scene, so a station jump closes it. */}
+            <LabControls onDrop={onDrop} onReset={onReset} onJump={() => window.innerWidth < 768 && setPanel(false)} />
           </div>
         ) : null}
       </header>
@@ -454,7 +462,7 @@ export function Hud({ locked, onDrop, onReset, onContact }: { locked: boolean; o
             <TapButton label={grabbing ? "Drop" : "Grab"} active={grabbing} onTap={() => sendTool("grab")} />
             <TapButton label="Throw" onTap={() => sendTool("throw")} />
             <HoldButton label="Run" onHold={(down) => (touch.sprint = down)} />
-            <HoldButton label="Jump" onHold={(down) => (touch.jump = down)} />
+            <HoldButton label={driving ? "Brake" : "Jump"} onHold={(down) => (touch.jump = down)} />
           </div>
         </div>
       </div>

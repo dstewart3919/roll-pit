@@ -9,6 +9,9 @@ export const touch = {
   sprint: false,
 };
 
+/** Camera target override, used while driving: the camera chases this point and heading instead of the pill. */
+export const follow = { active: false, x: 0, y: 0, z: 0, yaw: 0 };
+
 /** Set to move the pill on the next physics step (station jumps, respawn). */
 export const teleport: { to: { x: number; y: number; z: number; yaw?: number } | null } = { to: null };
 

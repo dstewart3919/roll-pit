@@ -425,6 +425,29 @@ test("pool: bodies float with ρ/ρ_water of their volume under; steel sinks", (
   assert.ok(steel.translation().y < 0.3, "steel on the bottom");
 });
 
+test("pool: cell buoyancy rights a tilted plank and floats it flat at half depth", () => {
+  const w = world();
+  ground(w);
+  const [cx, , cz] = POOL.center;
+  const h = { x: 0.9, y: 0.08, z: 0.3 };
+  const tilt = (35 * Math.PI) / 180;
+  const plank = w.createRigidBody(
+    R.RigidBodyDesc.dynamic().setTranslation(cx, POOL.surfaceY + 0.3, cz).setRotation({ x: 0, y: 0, z: Math.sin(tilt / 2), w: Math.cos(tilt / 2) }).setCanSleep(false),
+  );
+  w.createCollider(R.ColliderDesc.cuboid(h.x, h.y, h.z).setDensity(500), plank);
+  for (let i = 0; i < 60 * 10; i += 1) {
+    poolSystem(w, BASE_DT, G);
+    w.step();
+  }
+  const q = plank.rotation();
+  // Local up after rotation: y component of the rotated (0,1,0).
+  const upY = 1 - 2 * (q.x * q.x + q.z * q.z);
+  const roll = (Math.acos(Math.min(1, Math.abs(upY))) * 180) / Math.PI;
+  assert.ok(roll < 4, `plank settles flat, tilt ${roll.toFixed(1)}°`);
+  const under = (POOL.surfaceY - (plank.translation().y - h.y)) / (2 * h.y);
+  assert.ok(Math.abs(under - 0.5) < 0.08, `half submerged, ${(under * 100).toFixed(0)}%`);
+});
+
 test("gravity well: a moon launched at the softened orbit speed keeps its radius", () => {
   const w = world();
   const r = 2.4;

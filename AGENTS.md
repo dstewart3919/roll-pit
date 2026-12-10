@@ -10,5 +10,9 @@ Rules that keep the physics correct and the core portable. Read PHYSICS.md for t
 6. **Special surfaces set a combine rule.** Use `Min` for slippery, `Max` for bouncy. Rapier averages by default.
 7. **Predictions must use the world's step and `numSolverIterations`** (`SOLVER_ITERATIONS`) as substeps.
 8. Use `world.timestep` inside physics callbacks, never a hard-coded 1/60. The time-scale control changes it.
+9. **Never call a method on a Rapier body you stored across frames without `isAlive(world, body)`** (`src/lab/safe.ts`). One call on a removed body poisons the whole world. Do not use `bodies.contains(handle)` for this: it is fooled by slot reuse. Never touch bodies in an unmount cleanup: the world may already be freed.
+10. **Dispose what you build by hand.** Geometries, materials, textures and three.js objects passed as props or primitives go through `useDisposable` / `disposeObject`.
+11. **Hot loops allocate nothing.** In per-body, per-step code use physics-core's `…Into(out, …)` functions with module-level scratch vectors, and find candidates with `forEachDynamicInBox`, not by scanning every body.
+12. Many identical bodies render through `InstancedLooks` + `Anchor` (`src/lab/instanced.tsx`).
 
 Commands: `npm test`, `npm run typecheck`, `npm run build`, `npm run dev`.

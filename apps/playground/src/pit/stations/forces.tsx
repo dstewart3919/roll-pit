@@ -109,8 +109,8 @@ function Pool() {
     where: [cx, 1, cz],
     reach: 6,
     blurb:
-      "Archimedes: the water pushes up with the weight of the water a body displaces. Anything less dense than water floats with that fraction of itself under. Gravity cancels out, so the waterline does not change on the Moon.",
-    formula: ["F_b = ρ_w V_sub g", "floats when ρ < ρ_w", "submerged fraction = ρ / ρ_w"],
+      "Archimedes: the water pushes up with the weight of the water a body displaces. Anything less dense than water floats with that fraction of itself under. Gravity cancels out, so the waterline does not change on the Moon. Boxes are split into 27 cells, each pushed up where it sits, so the plank dropped at a tilt rights itself.",
+    formula: ["F_b = ρ_w V_sub g", "floats when ρ < ρ_w", "submerged fraction = ρ / ρ_w", "torque = Σ rᵢ × F_b,i (per cell)"],
     readout: () =>
       FLOATERS.map((spec, i) => {
         const b = bodies.current[i];
@@ -118,9 +118,13 @@ function Pool() {
         const p = b.translation();
         const depth = POOL.surfaceY - p.y;
         const s = spec.size;
-        const sub = spec.shape === "sphere" ? sphereSubmergedVolume(s, depth) / ((4 / 3) * Math.PI * s ** 3) : boxSubmergedVolume(s, s, s, depth) / (8 * s ** 3);
+        const h = spec.half ?? [s, s, s];
+        const sub = spec.shape === "sphere" ? sphereSubmergedVolume(s, depth) / ((4 / 3) * Math.PI * s ** 3) : boxSubmergedVolume(h[0], h[1], h[2], depth) / (8 * h[0] * h[1] * h[2]);
         const pred = Math.min(1, spec.density / POOL.density);
-        return `${spec.label}: ${Math.round(sub * 100)}% under · predicted ${pred >= 1 ? "sinks" : `${Math.round(pred * 100)}%`}`;
+        const q = b.rotation();
+        const tilt = (Math.acos(Math.min(1, Math.abs(1 - 2 * (q.x * q.x + q.z * q.z)))) * 180) / Math.PI;
+        const extra = spec.half ? ` · tilt ${Math.round(tilt)}°` : "";
+        return `${spec.label}: ${Math.round(sub * 100)}% under · predicted ${pred >= 1 ? "sinks" : `${Math.round(pred * 100)}%`}${extra}`;
       }),
   });
 
@@ -150,7 +154,8 @@ function Pool() {
       {FLOATERS.map((spec, i) => {
         const col = i % 3;
         const row = Math.floor(i / 3);
-        const p: [number, number, number] = [cx - 1.8 + col * 1.8, POOL.surfaceY + 1.2 + i * 0.25, cz - 1 + row * 2];
+        const p: [number, number, number] = [cx - 1.8 + col * 1.8, POOL.surfaceY + 1.2 + i * 0.25, cz - 1.6 + row * 1.6];
+        const half: [number, number, number] = spec.half ?? [spec.size, spec.size, spec.size];
         return (
           <RigidBody
             key={spec.id}
@@ -158,18 +163,18 @@ function Pool() {
               bodies.current[i] = b;
             }}
             position={p}
-            rotation={[0.2 * i, 0.4 * i, 0]}
+            rotation={spec.half ? [0, 0.3, 0.6] : [0.2 * i, 0.4 * i, 0]}
             colliders={false}
             canSleep={false}
             ccd
           >
             {spec.shape === "box" ? (
-              <CuboidCollider args={[spec.size, spec.size, spec.size]} density={spec.density} friction={0.6} restitution={0.05} />
+              <CuboidCollider args={half} density={spec.density} friction={0.6} restitution={0.05} />
             ) : (
               <BallCollider args={[spec.size]} density={spec.density} friction={0.6} restitution={0.2} />
             )}
             <mesh castShadow>
-              {spec.shape === "box" ? <boxGeometry args={[spec.size * 2, spec.size * 2, spec.size * 2]} /> : <sphereGeometry args={[spec.size, 20, 14]} />}
+              {spec.shape === "box" ? <boxGeometry args={[half[0] * 2, half[1] * 2, half[2] * 2]} /> : <sphereGeometry args={[spec.size, 20, 14]} />}
               <meshStandardMaterial color={spec.color} roughness={0.6} metalness={spec.density > 5000 ? 0.7 : 0.02} transparent={spec.id === "ice"} opacity={spec.id === "ice" ? 0.85 : 1} />
             </mesh>
           </RigidBody>

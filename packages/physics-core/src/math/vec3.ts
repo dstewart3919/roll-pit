@@ -47,3 +47,65 @@ export function clampLen3(a: V3, max: number): V3 {
 export const copy3 = (a: V3): V3 => ({ x: a.x, y: a.y, z: a.z });
 export const near3 = (a: V3, b: V3, eps = 1e-9): boolean =>
   Math.abs(a.x - b.x) <= eps && Math.abs(a.y - b.y) <= eps && Math.abs(a.z - b.z) <= eps;
+
+// ───────────── Allocation-free variants ─────────────
+// Same math, written into a caller-owned `out`. Use these in per-body, per-step loops: a
+// steady stream of short-lived vectors makes the garbage collector pause between frames.
+// `out` may alias an input.
+
+export function set3(out: V3, x: number, y: number, z: number): V3 {
+  out.x = x;
+  out.y = y;
+  out.z = z;
+  return out;
+}
+export function copy3To(out: V3, a: V3): V3 {
+  out.x = a.x;
+  out.y = a.y;
+  out.z = a.z;
+  return out;
+}
+export function add3To(out: V3, a: V3, b: V3): V3 {
+  out.x = a.x + b.x;
+  out.y = a.y + b.y;
+  out.z = a.z + b.z;
+  return out;
+}
+export function sub3To(out: V3, a: V3, b: V3): V3 {
+  out.x = a.x - b.x;
+  out.y = a.y - b.y;
+  out.z = a.z - b.z;
+  return out;
+}
+export function scale3To(out: V3, a: V3, s: number): V3 {
+  out.x = a.x * s;
+  out.y = a.y * s;
+  out.z = a.z * s;
+  return out;
+}
+export function addScaled3To(out: V3, a: V3, b: V3, s: number): V3 {
+  out.x = a.x + b.x * s;
+  out.y = a.y + b.y * s;
+  out.z = a.z + b.z * s;
+  return out;
+}
+export function cross3To(out: V3, a: V3, b: V3): V3 {
+  const x = a.y * b.z - a.z * b.y;
+  const y = a.z * b.x - a.x * b.z;
+  const z = a.x * b.y - a.y * b.x;
+  out.x = x;
+  out.y = y;
+  out.z = z;
+  return out;
+}
+/** Rotate v by unit quaternion q (x, y, z, w) into out. */
+export function rotate3To(out: V3, v: V3, q: { x: number; y: number; z: number; w: number }): V3 {
+  // t = 2 (q.xyz × v); v' = v + w t + q.xyz × t
+  const tx = 2 * (q.y * v.z - q.z * v.y);
+  const ty = 2 * (q.z * v.x - q.x * v.z);
+  const tz = 2 * (q.x * v.y - q.y * v.x);
+  out.x = v.x + q.w * tx + (q.y * tz - q.z * ty);
+  out.y = v.y + q.w * ty + (q.z * tx - q.x * tz);
+  out.z = v.z + q.w * tz + (q.x * ty - q.y * tx);
+  return out;
+}

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
   BallCollider,
@@ -10,7 +10,7 @@ import {
 } from "@react-three/rapier";
 import type { RapierRigidBody } from "@react-three/rapier";
 import { CoefficientCombineRule } from "@dimforge/rapier3d-compat";
-import { BufferAttribute, BufferGeometry, Euler, LineBasicMaterial, LineSegments, Quaternion, Vector3 } from "three";
+import { BoxGeometry, BufferAttribute, BufferGeometry, Euler, LineBasicMaterial, LineSegments, MeshStandardMaterial, Quaternion, Vector3 } from "three";
 import {
   blockSlides,
   collide1D,
@@ -23,6 +23,9 @@ import {
 import { DOMINOES, GAME_GRAVITY, INCLINE, inertiaFactor, PENDULUMS, RACE, TRACK, TURNSTILE, dominoLayout, type RacerSpec } from "../../lab/config";
 import { lab } from "../../lab/store";
 import { fmt, useStation } from "../../lab/useStation";
+import { disposeObject, useDisposable } from "../../lab/useDisposable";
+import { Anchor, InstancedLooks, useSlots } from "../../lab/instanced";
+import { Buggy } from "./vehicle";
 
 const deg = (d: number) => (d * Math.PI) / 180;
 
@@ -310,16 +313,17 @@ function PendulumWave() {
   const bobs = useRef<(RapierRigidBody | null)[]>([]);
   const clock = useRef(0);
   const anchors = lengths.map((_, i): [number, number, number] => [bx - width / 2 + i * PENDULUMS.spacing, by, bz]);
-  const geo = useMemo(() => {
+  const geo = useDisposable(() => {
     const g = new BufferGeometry();
     g.setAttribute("position", new BufferAttribute(new Float32Array(PENDULUMS.count * 6), 3));
     return g;
-  }, []);
+  });
   const strings = useMemo(() => {
     const l = new LineSegments(geo, new LineBasicMaterial({ color: "#9aa1ad" }));
     l.frustumCulled = false;
     return l;
   }, [geo]);
+  useEffect(() => () => disposeObject(strings), [strings]);
 
   useAfterPhysicsStep((w) => {
     clock.current += w.timestep;
@@ -477,6 +481,11 @@ function Dominoes() {
   const [epoch, setEpoch] = useState(0);
   const layout = useMemo(dominoLayout, []);
   const tiles = useRef<(RapierRigidBody | null)[]>([]);
+  // All 26 tiles in one instanced draw call, coloured per instance.
+  const slots = useSlots();
+  const tileGeo = useDisposable(() => new BoxGeometry(DOMINOES.half[0] * 2, DOMINOES.half[1] * 2, DOMINOES.half[2] * 2));
+  const tileMat = useDisposable(() => new MeshStandardMaterial({ roughness: 0.5 }));
+  const looks = useMemo(() => [{ geometry: tileGeo, material: tileMat }], [tileGeo, tileMat]);
   const h = DOMINOES.half;
   const fallen = () =>
     tiles.current.filter((b) => {
@@ -525,12 +534,10 @@ function Dominoes() {
           colliders={false}
         >
           <CuboidCollider args={h} density={DOMINOES.density} friction={0.5} restitution={0.02} />
-          <mesh castShadow receiveShadow>
-            <boxGeometry args={[h[0] * 2, h[1] * 2, h[2] * 2]} />
-            <meshStandardMaterial color={i === 0 ? "#e4a15a" : i % 2 ? "#efe8da" : "#c5ccd4"} roughness={0.5} />
-          </mesh>
+          <Anchor slots={slots} id={`d${i}`} look={0} color={i === 0 ? "#e4a15a" : i % 2 ? "#efe8da" : "#c5ccd4"} />
         </RigidBody>
       ))}
+      <InstancedLooks slots={slots} looks={looks} capacity={DOMINOES.count} />
     </>
   );
 }
@@ -615,6 +622,7 @@ export function MechanicsScene() {
       <CollisionTrack />
       <Dominoes />
       <Turnstile />
+      <Buggy />
     </>
   );
 }
