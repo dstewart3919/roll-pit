@@ -1,12 +1,7 @@
 node_modules
 dist
-.vercel
-.tanstack
-.grok
-artifacts
-screenshots
 *.log
 .env
 .env.*
 .DS_Store
-.node_modules.lock
+screenshots

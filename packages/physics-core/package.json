@@ -1,0 +1,17 @@
+{
+  "name": "@rollpit/physics-core",
+  "version": "0.2.0",
+  "description": "Engine-agnostic physics math: collision, dynamics, forces, character motor. Zero dependencies.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./sim2d": "./src/sim2d/index.ts",
+    "./*": "./src/*"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "license": "MIT"
+}
