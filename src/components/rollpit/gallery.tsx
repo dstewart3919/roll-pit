@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useFrame } from "@react-three/fiber";
 import { BufferAttribute, BufferGeometry, type Texture } from "three";
-import { ActiveCollisionTypes } from "@dimforge/rapier3d-compat";
+import { ActiveCollisionTypes, ActiveHooks, ShapeType, SolverFlags } from "@dimforge/rapier3d-compat";
 import {
   BallCollider,
   ConeCollider,
@@ -10,11 +10,16 @@ import {
   RigidBody,
   TrimeshCollider,
   useAfterPhysicsStep,
+  useBeforePhysicsStep,
+  useFilterContactPair,
   usePrismaticJoint,
+  useRapier,
+  useRevoluteJoint,
   useSpringJoint,
 } from "@react-three/rapier";
 import type { RapierRigidBody } from "@react-three/rapier";
 import { readout } from "./input";
+import { oneWayTop } from "./oneway";
 import { Hangers } from "./hangers";
 
 const BIG_R = 0.55 * 3;
@@ -323,6 +328,160 @@ function SpringPair() {
     </>
   );
 }
+function RidePlatform() {
+  const body = useRef<RapierRigidBody>(null);
+  const phase = useRef(0);
+  const origin = { x: -16.2, y: 0.28, z: -4.6 };
+  useBeforePhysicsStep(() => {
+    const api = body.current;
+    if (!api) return;
+    phase.current += 0.65 / 60;
+    api.setNextKinematicTranslation({
+      x: origin.x,
+      y: origin.y,
+      z: origin.z + Math.sin(phase.current) * 1.6,
+    });
+  });
+  return (
+    <RigidBody ref={body} type="kinematicPosition" position={[origin.x, origin.y, origin.z]} colliders={false} friction={0.95}>
+      <CuboidCollider args={[0.95, 0.1, 0.7]} friction={0.95} restitution={0.02} />
+      <mesh castShadow receiveShadow>
+        <boxGeometry args={[1.9, 0.2, 1.4]} />
+        <meshStandardMaterial color="#9eb0c4" roughness={0.38} metalness={0.42} />
+      </mesh>
+      <mesh position={[0, 0.11, 0]}>
+        <boxGeometry args={[1.9, 0.02, 0.18]} />
+        <meshStandardMaterial color="#e4a15a" roughness={0.4} metalness={0.2} />
+      </mesh>
+    </RigidBody>
+  );
+}
+
+function Seesaw() {
+  const fulcrum = useRef<RapierRigidBody>(null);
+  const plank = useRef<RapierRigidBody>(null);
+  const pivot: [number, number, number] = [-11.5, 0.78, -4.6];
+  useRevoluteJoint(fulcrum as RefObject<RapierRigidBody>, plank as RefObject<RapierRigidBody>, [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 1],
+    [-0.38, 0.38],
+  ]);
+  return (
+    <>
+      <RigidBody ref={fulcrum} type="fixed" position={pivot} colliders={false}>
+        <mesh position={[0, -0.38, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[0.08, 0.48, 0.76, 4]} />
+          <meshStandardMaterial color="#5c4636" roughness={0.78} metalness={0.08} />
+        </mesh>
+      </RigidBody>
+      <RigidBody
+        ref={plank}
+        position={pivot}
+        colliders={false}
+        ccd
+        canSleep={false}
+        friction={0.86}
+        restitution={0.02}
+        linearDamping={0.15}
+        angularDamping={0.45}
+      >
+        <CuboidCollider args={[1.35, 0.07, 0.32]} mass={8} friction={0.9} restitution={0.02} />
+        <mesh castShadow receiveShadow>
+          <boxGeometry args={[2.7, 0.14, 0.64]} />
+          <meshStandardMaterial color="#c4a574" roughness={0.72} metalness={0.06} />
+        </mesh>
+      </RigidBody>
+    </>
+  );
+}
+
+function IceSheet() {
+  return (
+    <RigidBody type="fixed" position={[-7.5, 0.07, -4.4]} colliders={false} friction={0.02} restitution={0.02}>
+      <CuboidCollider args={[1.15, 0.06, 1.15]} friction={0.02} restitution={0.02} />
+      <mesh receiveShadow>
+        <boxGeometry args={[2.3, 0.12, 2.3]} />
+        <meshStandardMaterial color="#d5eef8" roughness={0.06} metalness={0.18} transparent opacity={0.88} />
+      </mesh>
+    </RigidBody>
+  );
+}
+
+function BouncePad() {
+  return (
+    <RigidBody type="fixed" position={[-7.5, 0.1, -7.15]} colliders={false} friction={0.65} restitution={0.96}>
+      <CuboidCollider args={[0.85, 0.08, 0.85]} friction={0.65} restitution={0.96} />
+      <mesh receiveShadow>
+        <boxGeometry args={[1.7, 0.16, 1.7]} />
+        <meshStandardMaterial color="#e4a15a" emissive="#e4a15a" emissiveIntensity={0.45} roughness={0.4} metalness={0.12} />
+      </mesh>
+    </RigidBody>
+  );
+}
+
+const ONE_WAY_AT: [number, number, number] = [-11.5, 1.22, -8.2];
+
+function OneWay() {
+  const body = useRef<RapierRigidBody>(null);
+  const halfY = 0.05;
+  useEffect(() => {
+    const rb = body.current;
+    if (!rb || rb.numColliders() < 1) return;
+    const col = rb.collider(0);
+    col.setActiveHooks(ActiveHooks.FILTER_CONTACT_PAIRS);
+    const top = ONE_WAY_AT[1] + halfY;
+    oneWayTop.set(col.handle, top);
+    return () => {
+      oneWayTop.delete(col.handle);
+    };
+  }, []);
+  return (
+    <RigidBody ref={body} type="fixed" position={ONE_WAY_AT} colliders={false} friction={0.9}>
+      <CuboidCollider args={[0.9, halfY, 0.7]} friction={0.9} restitution={0.04} />
+      <mesh castShadow receiveShadow>
+        <boxGeometry args={[1.8, halfY * 2, 1.4]} />
+        <meshStandardMaterial color="#c5ccd4" roughness={0.5} metalness={0.2} />
+      </mesh>
+      <mesh position={[0, -0.04, 0]}>
+        <boxGeometry args={[1.8, 0.02, 1.4]} />
+        <meshStandardMaterial color="#3a4250" roughness={0.8} metalness={0.1} />
+      </mesh>
+    </RigidBody>
+  );
+}
+
+function lowestPoint(collider: { translation: () => { y: number }; shapeType: () => ShapeType; halfExtents: () => { y: number }; halfHeight: () => number; radius: () => number }) {
+  const y = collider.translation().y;
+  const kind = collider.shapeType();
+  if (kind === ShapeType.Cuboid || kind === ShapeType.RoundCuboid) return y - collider.halfExtents().y;
+  if (kind === ShapeType.Capsule) return y - collider.halfHeight() - collider.radius();
+  if (kind === ShapeType.Ball || kind === ShapeType.Cylinder || kind === ShapeType.Cone || kind === ShapeType.RoundCylinder || kind === ShapeType.RoundCone) {
+    return y - collider.radius();
+  }
+  return y;
+}
+
+function BackLot() {
+  const { world } = useRapier();
+  useFilterContactPair((c1, c2) => {
+    const top = oneWayTop.get(c1) ?? oneWayTop.get(c2);
+    if (top === undefined) return null;
+    const other = world.getCollider(oneWayTop.has(c1) ? c2 : c1);
+    if (!other) return null;
+    return lowestPoint(other) >= top - 0.08 ? SolverFlags.COMPUTE_IMPULSE : SolverFlags.EMPTY;
+  });
+  return (
+    <>
+      <RidePlatform />
+      <Seesaw />
+      <IceSheet />
+      <BouncePad />
+      <OneWay />
+    </>
+  );
+}
+
 const BIGS: { position: [number, number, number]; tint: number; linvel: [number, number, number]; angvel: [number, number, number] }[] = [
   { position: [-6.6, BIG_R + 0.06, 14.8], tint: 0, linvel: [0.35, 0, -0.25], angvel: [0.35, 0.15, 0.5] },
   { position: [6.4, BIG_R + 0.06, 15.4], tint: 1, linvel: [-0.4, 0, -0.15], angvel: [-0.4, 0.2, 0.35] },
@@ -338,6 +497,7 @@ export function Gallery({ stripes }: { stripes: Texture[] }) {
       <RollingCylinder />
       <LooseCone />
       <MeshRamp />
+      <BackLot />
       <Mound />
       <TripPad />
       <CcdLane />

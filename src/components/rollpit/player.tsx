@@ -5,6 +5,7 @@ import type { RapierRigidBody } from "@react-three/rapier";
 import { QueryFilterFlags, type KinematicCharacterController, type Ray } from "@dimforge/rapier3d-compat";
 import { Quaternion, Vector3, type Mesh } from "three";
 import { held, look, readout, touch } from "./input";
+import { oneWayTop } from "./oneway";
 import { GRAVITY, JUMP_SPEED, PILL_HALF, PILL_RADIUS, RUN_SPEED, WALK_SPEED } from "./tune";
 
 const _q = new Quaternion();
@@ -19,6 +20,9 @@ const rayOrigin = { x: 0, y: 0, z: 0 };
 const rayDir = { x: 0, y: 0, z: -1 };
 
 const CAM_DIST = 5.4;
+const SKIN = 0.05;
+const NUDGE = 0.005;
+const FLOOR_NY = Math.cos((48 * Math.PI) / 180);
 
 export function PillPlayer() {
   const bodyRef = useRef<RapierRigidBody>(null);
@@ -28,19 +32,23 @@ export function PillPlayer() {
   const ray = useRef<Ray | null>(null);
   const vy = useRef(0);
   const grounded = useRef(false);
+  const wasGrounded = useRef(false);
+  const grip = useRef(1);
+  const slide = useRef({ x: 0, z: 0 });
   const jumpLatch = useRef(false);
   const stepped = useRef(false);
   const cam = useRef(new Vector3(0, 4.2, 18));
   const camReady = useRef(false);
 
   useEffect(() => {
-    const controller = world.createCharacterController(0.02);
+    const controller = world.createCharacterController(SKIN);
     controller.setUp({ x: 0, y: 1, z: 0 });
     controller.enableAutostep(0.28, 0.18, false);
-    controller.enableSnapToGround(0.32);
+    controller.enableSnapToGround(0.2);
     controller.setApplyImpulsesToDynamicBodies(true);
     controller.setCharacterMass(74);
     controller.setSlideEnabled(true);
+    controller.setNormalNudgeFactor(NUDGE);
     controller.setMaxSlopeClimbAngle((48 * Math.PI) / 180);
     controller.setMinSlopeSlideAngle((56 * Math.PI) / 180);
     ctrl.current = controller;
@@ -90,26 +98,78 @@ export function PillPlayer() {
       vy.current = -3;
     }
 
-    delta.x = (fx * iz + rx * ix) * speed * dt;
+    const wishX = (fx * iz + rx * ix) * speed;
+    const wishZ = (fz * iz + rz * ix) * speed;
+    const grippy = grounded.current && grip.current >= 0.35;
+    if (grippy) {
+      slide.current.x = wishX;
+      slide.current.z = wishZ;
+    } else {
+      const rate = grounded.current ? 1.6 + grip.current * 12 : 1.2;
+      const k = 1 - Math.exp(-rate * dt);
+      slide.current.x += (wishX - slide.current.x) * k;
+      slide.current.z += (wishZ - slide.current.z) * k;
+    }
+
+    if (vy.current > 0) {
+      controller.disableSnapToGround();
+      controller.disableAutostep();
+    } else {
+      controller.enableSnapToGround(0.2);
+      controller.enableAutostep(0.28, 0.18, false);
+    }
+
+    const feet = body.translation().y - (PILL_HALF + PILL_RADIUS);
+    delta.x = slide.current.x * dt;
     delta.y = vy.current * dt;
-    delta.z = (fz * iz + rz * ix) * speed * dt;
-    controller.computeColliderMovement(collider, delta, QueryFilterFlags.EXCLUDE_SENSORS);
+    delta.z = slide.current.z * dt;
+    controller.computeColliderMovement(collider, delta, QueryFilterFlags.EXCLUDE_SENSORS, undefined, (other) => {
+      const top = oneWayTop.get(other.handle);
+      if (top === undefined) return true;
+      return feet >= top - 0.1;
+    });
     const mv = controller.computedMovement();
-    const mx = mv.x;
-    const my = mv.y;
-    const mz = mv.z;
-    grounded.current = controller.computedGrounded();
-    if (grounded.current && vy.current < 0) vy.current = -3;
+    let mx = mv.x;
+    let my = mv.y;
+    let mz = mv.z;
 
     let hinge: RapierRigidBody | null = null;
     let tx = 0;
     let ty = 0;
     let tz = 0;
+    let floor = false;
+    let ceiling = false;
+    let groundFriction = 1;
+    let groundRest = 0;
+    let bestNy = FLOOR_NY;
+    const incoming = vy.current;
+    const carried = new Set<number>();
     const hits = controller.numComputedCollisions();
     for (let i = 0; i < hits; i += 1) {
       const hit = controller.computedCollision(i);
-      const other = hit?.collider?.parent() ?? null;
-      if (!hit || !other || other.userData !== "hinge") continue;
+      if (!hit) continue;
+      const nx = hit.normal1.x;
+      const ny = hit.normal1.y;
+      const nz = hit.normal1.z;
+      if (ny >= FLOOR_NY) floor = true;
+      if (ny < -0.05) ceiling = true;
+      if (ny >= bestNy && hit.collider) {
+        bestNy = ny;
+        groundFriction = hit.collider.friction();
+        groundRest = hit.collider.restitution();
+      }
+
+      const other = hit.collider?.parent() ?? null;
+      if (other?.isKinematic() && ny < FLOOR_NY && !carried.has(other.handle)) {
+        carried.add(other.handle);
+        const p = hit.witness1;
+        const v = other.velocityAtPoint({ x: p.x, y: p.y, z: p.z });
+        const vn = v.x * nx + v.y * ny + v.z * nz;
+        mx -= (v.x - nx * vn) * dt;
+        my -= (v.y - ny * vn) * dt;
+        mz -= (v.z - nz * vn) * dt;
+      }
+      if (!other || other.userData !== "hinge") continue;
       const com = other.translation();
       const rx = hit.witness1.x - com.x;
       const ry = hit.witness1.y - com.y;
@@ -118,6 +178,32 @@ export function PillPlayer() {
       ty += rz * delta.x - rx * delta.z;
       tz += rx * delta.y - ry * delta.x;
       hinge = other;
+    }
+    grounded.current = floor;
+    if (floor && groundRest > 0.7 && !wasGrounded.current && incoming < -0.8) {
+      vy.current = Math.min(10.5, -incoming * Math.min(groundRest, 0.92));
+      grounded.current = false;
+    } else if (grounded.current && vy.current < 0) {
+      vy.current = -3;
+    }
+    grip.current = floor ? groundFriction : grip.current;
+    wasGrounded.current = grounded.current;
+
+    if (ceiling) {
+      if (vy.current > 0) vy.current = 0;
+      const wx = delta.x;
+      const wz = delta.z;
+      const w2 = wx * wx + wz * wz;
+      if (w2 < 1e-8) {
+        mx = 0;
+        mz = 0;
+      } else {
+        const along = (mx * wx + mz * wz) / w2;
+        const scale = Math.min(1, Math.max(0, along));
+        mx = wx * scale;
+        mz = wz * scale;
+      }
+      if (my > 0) my = 0;
     }
     if (hinge && Math.hypot(delta.x, delta.z) > 1e-4) {
       readout.hingeTouch = readout.steps;

@@ -153,10 +153,10 @@ export function Hud({
             </div>
           </div>
           <p className="mt-1 hidden text-sm text-muted md:block">
-            A thread, a segmented rope, and a heavy chain hang ahead. The cloth sheet takes a shove.
+            Behind the ramp: a moving platform, a seesaw, ice, a bounce pad, and a one-way ledge.
           </p>
           <p className="mt-1 font-mono text-xs text-faint">
-            pill {width} × {height} m · rope · chain · cloth · hinge
+            pill {width} × {height} m · platform · seesaw · ice · bounce · one-way
           </p>
           <p ref={statRef} className="mt-1 font-mono text-xs text-muted">
             settling…
